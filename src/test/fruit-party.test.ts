@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { FRUITS, RING, payout, pickWinner, placeBet, spinSchedule } from "@/lib/fruit-party";
+import { FRUITS, RING, betBlock, payout, pickWinner, placeBet, spinSchedule } from "@/lib/fruit-party";
 
 describe("Fruit Party rules", () => {
   it("uses the multipliers 5, 10, 15, 25 and 45", () => {
@@ -27,6 +27,23 @@ describe("Fruit Party rules", () => {
 
   it("refuses a bet larger than the balance", () => {
     expect(placeBet(5, {}, "apple", 10)).toBeNull();
+  });
+
+  it("allows bets on at most 6 different fruits in a round", () => {
+    const six = { orange: 1, lemon: 1, grapes: 1, apple: 1, mango: 1, cherries: 1 };
+    expect(betBlock(1000, six, "watermelon", 1)).toBe("fruits");
+    expect(placeBet(1000, six, "watermelon", 1)).toBeNull();
+    const five = { orange: 1, lemon: 1, grapes: 1, apple: 1, mango: 1 };
+    expect(placeBet(1000, five, "cherries", 10)?.bets.cherries).toBe(10);
+  });
+
+  it("still adds more gold to a fruit already chosen once 6 fruits are picked", () => {
+    const six = { orange: 1, lemon: 1, grapes: 1, apple: 1, mango: 1, cherries: 1 };
+    expect(betBlock(1000, six, "mango", 100)).toBeNull();
+    expect(placeBet(1000, six, "mango", 100)).toEqual({
+      balance: 900,
+      bets: { ...six, mango: 101 },
+    });
   });
 
   it("always picks one of the eight fruits", () => {

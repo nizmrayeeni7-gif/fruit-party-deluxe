@@ -60,14 +60,32 @@ export function payout(bets: Bets, winner: FruitId): number {
   return (bets[winner] ?? 0) * FRUITS[winner].multiplier;
 }
 
-/** Takes the bet out of the balance, or returns null when the balance cannot cover it. */
+/** The most different fruits one player can bet on in a round. */
+export const MAX_FRUITS = 6;
+
+export type BetBlock = "fruits" | "balance";
+
+/** Why a bet is refused, or null when it is allowed. Adding to a fruit already bet on never counts as a new fruit. */
+export function betBlock(
+  balance: number,
+  bets: Bets,
+  fruit: FruitId,
+  amount: number,
+): BetBlock | null {
+  const chosen = Object.values(bets).filter((placed) => (placed ?? 0) > 0).length;
+  if (!((bets[fruit] ?? 0) > 0) && chosen >= MAX_FRUITS) return "fruits";
+  if (amount <= 0 || amount > balance) return "balance";
+  return null;
+}
+
+/** Takes the bet out of the balance, or returns null when the bet is refused. */
 export function placeBet(
   balance: number,
   bets: Bets,
   fruit: FruitId,
   amount: number,
 ): { balance: number; bets: Bets } | null {
-  if (amount <= 0 || amount > balance) return null;
+  if (betBlock(balance, bets, fruit, amount)) return null;
   return {
     balance: balance - amount,
     bets: { ...bets, [fruit]: (bets[fruit] ?? 0) + amount },

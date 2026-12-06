@@ -12,10 +12,12 @@ import {
   BET_AMOUNTS,
   FRUITS,
   GRID,
+  MAX_FRUITS,
   RESULT_SECONDS,
   RING,
   SELECT_SECONDS,
   START_BALANCE,
+  betBlock,
   payout,
   pickWinner,
   placeBet,
@@ -110,7 +112,7 @@ export function FruitParty() {
   const [winner, setWinner] = useState<FruitId | null>(null);
   const [lastWin, setLastWin] = useState(0);
   const [pops, setPops] = useState<Partial<Record<FruitId, number>>>({});
-  const [warning, setWarning] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
 
   const betsRef = useRef(bets);
   betsRef.current = bets;
@@ -184,18 +186,23 @@ export function FruitParty() {
 
   useEffect(() => {
     if (!warning) return;
-    const id = setTimeout(() => setWarning(false), 1600);
+    const id = setTimeout(() => setWarning(null), 1600);
     return () => clearTimeout(id);
   }, [warning]);
 
   const bet = (fruit: FruitId) => {
     if (phase !== "select") return;
+    const blocked = betBlock(balance, bets, fruit, amount);
     const next = placeBet(balance, bets, fruit, amount);
-    if (!next) {
-      setWarning(true);
+    if (blocked || !next) {
+      setWarning(
+        blocked === "fruits"
+          ? `Maximum ${MAX_FRUITS} fruits allowed`
+          : "Not enough gold for this bet",
+      );
       return;
     }
-    setWarning(false);
+    setWarning(null);
     setBalance(next.balance);
     setBets(next.bets);
     setPops((p) => ({ ...p, [fruit]: (p[fruit] ?? 0) + 1 }));
@@ -217,7 +224,7 @@ export function FruitParty() {
   let hint = "Select the quantity of golds > Select fruits";
   let tone = "info";
   if (warning) {
-    hint = "Not enough gold for this bet";
+    hint = warning;
     tone = "warn";
   } else if (phase === "spin") {
     hint = "Bets are closed — good luck!";
