@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Fruit Party rules (multipliers, payout, bet checks, winner pick, spin timing) are pure functions in `src/lib/fruit-party.ts`, tested in `src/test/fruit-party.test.ts`; `src/components/FruitParty.tsx` only holds round state and markup. Why: the look can change without touching the rules.
+- Fruit Party styling is the `fp-*` classes and `--fp-*` tokens in `src/styles.css`; animations are CSS keyframes on opacity/transform, no animation library. Why: keeps the motion smooth on phones.
