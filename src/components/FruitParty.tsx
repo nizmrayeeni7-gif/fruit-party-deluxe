@@ -1,15 +1,18 @@
+import { ChartNoAxesColumn, CircleHelp, History, X } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
-import apple from "@/assets/fruits/apple.webp";
-import cherries from "@/assets/fruits/cherries.webp";
-import grapes from "@/assets/fruits/grapes.webp";
-import lemon from "@/assets/fruits/lemon.webp";
-import mango from "@/assets/fruits/mango.webp";
-import orange from "@/assets/fruits/orange.webp";
-import strawberry from "@/assets/fruits/strawberry.webp";
-import watermelon from "@/assets/fruits/watermelon.webp";
+import { IMAGES, gold } from "@/components/fruit-images";
+import {
+  HelpSheet,
+  HistorySheet,
+  RankingSheet,
+  WinnerSheet,
+  useCountUp,
+  type Outcome,
+} from "@/components/FruitPartySheets";
 import {
   BET_AMOUNTS,
+  DRAW_SECONDS,
   FRUITS,
   GRID,
   MAX_FRUITS,
@@ -17,30 +20,27 @@ import {
   RING,
   SELECT_SECONDS,
   START_BALANCE,
+  addWins,
   betBlock,
+  biggestWinners,
+  dayKey,
+  decideWinner,
+  drawSchedule,
+  openDay,
   payout,
-  pickWinner,
   placeBet,
-  spinSchedule,
+  sampleBets,
   type BetAmount,
   type Bets,
+  type Day,
   type FruitId,
 } from "@/lib/fruit-party";
+import { SAMPLE_DAY, SAMPLE_PLAYERS, YOU } from "@/lib/fruit-party-players";
+import { playClick, playTick, unlockSound } from "@/lib/fruit-party-sound";
+import { loadDay, saveDay } from "@/lib/fruit-party-store";
 
-type Phase = "select" | "spin" | "result";
-
-const IMAGES: Record<FruitId, string> = {
-  apple,
-  cherries,
-  grapes,
-  lemon,
-  mango,
-  orange,
-  strawberry,
-  watermelon,
-};
-
-const gold = (n: number) => n.toLocaleString("en-US");
+type Phase = "select" | "draw" | "result";
+type Panel = "ranking" | "history" | "help";
 
 // Segments a-g of a seven-segment digit.
 const SEGMENTS: Record<string, string> = {
@@ -106,18 +106,36 @@ export function FruitParty() {
   const [balance, setBalance] = useState(START_BALANCE);
   const [bets, setBets] = useState<Bets>({});
   const [amount, setAmount] = useState<BetAmount>(1);
-  const [todayWin, setTodayWin] = useState(0);
+  const [day, setDay] = useState<Day | null>(null);
   const [results, setResults] = useState<FruitId[]>([]);
-  const [highlight, setHighlight] = useState<number | null>(null);
+  const [lit, setLit] = useState<number | null>(null);
   const [winner, setWinner] = useState<FruitId | null>(null);
   const [lastWin, setLastWin] = useState(0);
+  const [roundWinners, setRoundWinners] = useState<{ id: string; gold: number }[]>([]);
+  const [popup, setPopup] = useState(false);
+  const [panel, setPanel] = useState<Panel | null>(null);
   const [pops, setPops] = useState<Partial<Record<FruitId, number>>>({});
   const [warning, setWarning] = useState<string | null>(null);
 
   const betsRef = useRef(bets);
   betsRef.current = bets;
+  // The round's outcome, decided before the draw starts.
+  const drawn = useRef<{ winner: FruitId; sampleWins: Record<string, number> } | null>(null);
 
-  // Selection countdown.
+  // Today's ranking: loaded from this device, emptied when the date changes (12:00 AM local).
+  useEffect(() => {
+    setDay(openDay(loadDay(), dayKey(new Date()), SAMPLE_DAY));
+    const id = setInterval(() => {
+      const today = dayKey(new Date());
+      setDay((d) => (d && d.date !== today ? openDay(d, today, SAMPLE_DAY) : d));
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    if (day) saveDay(day);
+  }, [day]);
+
+  // Betting countdown.
   useEffect(() => {
     if (phase !== "select") return;
     const deadline = Date.now() + SELECT_SECONDS * 1000;
@@ -127,61 +145,105 @@ export function FruitParty() {
       setSeconds(left);
       if (left === 0) {
         clearInterval(id);
-        setPhase("spin");
+        setPhase("draw");
       }
     }, 200);
     return () => clearInterval(id);
   }, [phase, round]);
 
-  // Closing spin: the highlight slows down and stops on the winner.
+  // Soft tick in the last 5 seconds of betting.
   useEffect(() => {
-    if (phase !== "spin") return;
-    const won = pickWinner(Math.random());
-    const stops = spinSchedule(Math.floor(Math.random() * RING.length), RING.indexOf(won));
+    if (phase === "select" && seconds > 0 && seconds <= 5) playTick();
+  }, [phase, seconds]);
+
+  // Draw: the light hops clockwise, slowing down, and lands on the winner when the countdown hits 00.
+  useEffect(() => {
+    if (phase !== "draw") return;
+    const won = decideWinner();
+    const sampleWins: Record<string, number> = {};
+    for (const player of SAMPLE_PLAYERS) {
+      sampleWins[player.id] = payout(sampleBets(Math.random), won);
+    }
+    drawn.current = { winner: won, sampleWins };
+
+    const start = Math.floor(Math.random() * RING.length);
+    const hops = drawSchedule(start, RING.indexOf(won));
+    const t0 = performance.now();
+    const total = DRAW_SECONDS * 1000;
+    setLit(start);
+    setSeconds(DRAW_SECONDS);
+    const countdown = setInterval(() => {
+      setSeconds(Math.max(0, Math.ceil((total - (performance.now() - t0)) / 1000)));
+    }, 200);
+
     let i = 0;
     let timer: ReturnType<typeof setTimeout>;
-    const step = () => {
-      const stop = stops[i];
-      if (!stop) return;
-      setHighlight(stop.pos);
-      i += 1;
-      if (i < stops.length) {
-        timer = setTimeout(step, stop.delay);
+    const next = () => {
+      const hop = hops[i];
+      if (!hop) {
+        setSeconds(0);
+        setWinner(won);
+        setPhase("result");
         return;
       }
-      timer = setTimeout(() => {
-        const prize = payout(betsRef.current, won);
-        setWinner(won);
-        setLastWin(prize);
-        setBalance((b) => b + prize);
-        setTodayWin((t) => t + prize);
-        setResults((r) => [won, ...r].slice(0, 12));
-        setPhase("result");
-      }, 550);
+      timer = setTimeout(
+        () => {
+          setLit(hop.pos);
+          playClick();
+          i += 1;
+          next();
+        },
+        Math.max(0, hop.at - (performance.now() - t0)),
+      );
     };
-    step();
-    return () => clearTimeout(timer);
+    next();
+    return () => {
+      clearTimeout(timer);
+      clearInterval(countdown);
+    };
   }, [phase]);
 
-  // Result time, then the next round.
+  // Result: winner card, then the popup with the payout, then the next round.
   useEffect(() => {
-    if (phase !== "result") return;
-    const deadline = Date.now() + RESULT_SECONDS * 1000;
-    setSeconds(RESULT_SECONDS);
-    const id = setInterval(() => {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setSeconds(left);
-      if (left === 0) {
-        clearInterval(id);
-        setBets({});
-        setWinner(null);
-        setHighlight(null);
-        setLastWin(0);
-        setRound((r) => r + 1);
-        setPhase("select");
-      }
-    }, 200);
-    return () => clearInterval(id);
+    if (phase !== "result" || !drawn.current) return;
+    const { winner: won, sampleWins } = drawn.current;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let countdown: ReturnType<typeof setInterval> | undefined;
+    timers.push(
+      setTimeout(() => {
+        const prize = payout(betsRef.current, won);
+        const wins = prize > 0 ? { ...sampleWins, [YOU.id]: prize } : sampleWins;
+        setLastWin(prize);
+        setBalance((b) => b + prize);
+        setRoundWinners(biggestWinners(wins));
+        setDay((d) => (d ? addWins(d, wins) : d));
+        setPopup(true);
+        const deadline = Date.now() + RESULT_SECONDS * 1000;
+        setSeconds(RESULT_SECONDS);
+        countdown = setInterval(() => {
+          const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+          setSeconds(left);
+          if (left > 0) return;
+          clearInterval(countdown);
+          setPopup(false);
+          setResults((r) => [won, ...r].slice(0, 12));
+          timers.push(
+            setTimeout(() => {
+              setBets({});
+              setWinner(null);
+              setLit(null);
+              setLastWin(0);
+              setRound((r) => r + 1);
+              setPhase("select");
+            }, 700),
+          );
+        }, 200);
+      }, 900),
+    );
+    return () => {
+      timers.forEach(clearTimeout);
+      clearInterval(countdown);
+    };
   }, [phase]);
 
   useEffect(() => {
@@ -192,6 +254,7 @@ export function FruitParty() {
 
   const bet = (fruit: FruitId) => {
     if (phase !== "select") return;
+    unlockSound();
     const blocked = betBlock(balance, bets, fruit, amount);
     const next = placeBet(balance, bets, fruit, amount);
     if (blocked || !next) {
@@ -208,15 +271,21 @@ export function FruitParty() {
     setPops((p) => ({ ...p, [fruit]: (p[fruit] ?? 0) + 1 }));
   };
 
-  const digits =
-    phase === "spin" ? "--" : String(Math.min(seconds, 99)).padStart(2, "0");
+  const todayWin = day?.today[YOU.id] ?? 0;
+  const shownBalance = useCountUp(balance);
+  const shownTodayWin = useCountUp(todayWin);
+  const participated = Object.keys(bets).length > 0;
+  const outcome: Outcome = lastWin > 0 ? "won" : participated ? "lost" : "none";
+  const urgent = phase === "select" && seconds <= 5;
+
+  const digits = String(Math.min(seconds, 99)).padStart(2, "0");
   const winnerInfo = winner ? FRUITS[winner] : null;
 
   const status =
     phase === "select"
       ? `Select Time: ${seconds}s`
-      : phase === "spin"
-        ? "Drawing the winner…"
+      : phase === "draw"
+        ? `Drawing: ${seconds}s`
         : winnerInfo
           ? `Winner: ${winnerInfo.name} · ${winnerInfo.multiplier} times`
           : "";
@@ -226,24 +295,53 @@ export function FruitParty() {
   if (warning) {
     hint = warning;
     tone = "warn";
-  } else if (phase === "spin") {
-    hint = "Bets are closed — good luck!";
-  } else if (phase === "result") {
-    if (lastWin > 0) {
-      hint = `You won ${gold(lastWin)} gold!`;
-      tone = "win";
-    } else {
-      hint = `Next round starts in ${seconds}s`;
-    }
+  } else if (phase === "draw") {
+    hint = "Bets are locked — good luck!";
+  } else if (phase === "result" && lastWin > 0) {
+    hint = `You won ${gold(lastWin)} gold!`;
+    tone = "win";
   }
 
   return (
     <main className="fp-stage">
       <div className="fp-panel">
         <h1 className="sr-only">Fruit Party</h1>
-        <p className="fp-round">
-          Round <b>{round}</b> of Today
-        </p>
+        <header className="fp-top">
+          <button
+            type="button"
+            className="fp-icon"
+            aria-label="Close"
+            onClick={() => window.history.back()}
+          >
+            <X aria-hidden="true" />
+          </button>
+          <p className="fp-round">
+            Round <b>{round}</b> of Today
+          </p>
+          <div className="fp-top-actions">
+            <button
+              type="button"
+              className="fp-icon"
+              aria-label="Round history"
+              onClick={() => setPanel("history")}
+            >
+              <History aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="fp-icon"
+              aria-label="How to play"
+              onClick={() => setPanel("help")}
+            >
+              <CircleHelp aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <button type="button" className="fp-rank-tab" onClick={() => setPanel("ranking")}>
+          <ChartNoAxesColumn aria-hidden="true" />
+          Ranking
+        </button>
 
         <section className="fp-cabinet" aria-label="Fruit Party machine">
           <p className="fp-status" data-phase={phase} role="status">
@@ -258,7 +356,8 @@ export function FruitParty() {
                     key="timer"
                     className="fp-timer"
                     role="timer"
-                    aria-label={phase === "spin" ? "Drawing" : `${seconds} seconds`}
+                    data-urgent={urgent}
+                    aria-label={`${seconds} seconds`}
                   >
                     {BULBS.map(([left, top]) => (
                       <span
@@ -268,12 +367,7 @@ export function FruitParty() {
                       />
                     ))}
                     <div className="fp-screen">
-                      <div
-                        key={digits}
-                        className={phase === "spin" ? "fp-digits" : "fp-digits fp-tick"}
-                        data-idle={phase === "spin"}
-                        data-urgent={phase === "select" && seconds <= 5}
-                      >
+                      <div key={digits} className="fp-digits fp-tick" data-urgent={urgent}>
                         <Digit char={digits.charAt(0)} />
                         <Digit char={digits.charAt(1)} />
                       </div>
@@ -292,7 +386,7 @@ export function FruitParty() {
                   type="button"
                   className="fp-card"
                   style={{ "--pos": pos } as CSSProperties}
-                  data-lit={phase === "spin" && highlight === pos}
+                  data-lit={phase === "draw" && lit === pos}
                   data-winner={isWinner}
                   data-dim={phase === "result" && !isWinner}
                   data-bet={placed > 0}
@@ -302,7 +396,22 @@ export function FruitParty() {
                     placed > 0 ? `, your bet ${gold(placed)}` : ""
                   }`}
                 >
-                  {isWinner ? <span className="fp-rays" /> : null}
+                  {isWinner ? (
+                    <>
+                      <span className="fp-rays" />
+                      <span className="fp-burst" aria-hidden="true">
+                        {Array.from({ length: 12 }, (_, n) => (
+                          <i key={n} style={{ "--i": n } as CSSProperties} />
+                        ))}
+                      </span>
+                      <span className="fp-sparkles" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    </>
+                  ) : null}
                   <span
                     key={popCount}
                     className={popCount > 0 ? "fp-card-inner fp-pop" : "fp-card-inner"}
@@ -317,6 +426,8 @@ export function FruitParty() {
                     />
                     <span className="fp-mult">{fruit.multiplier} times</span>
                   </span>
+                  <span className="fp-light" />
+                  {phase === "draw" ? <span className="fp-lock">Locked</span> : null}
                   {placed > 0 ? (
                     <span key={placed} className="fp-chip">
                       <span className="fp-coin" />
@@ -340,7 +451,10 @@ export function FruitParty() {
                 className="fp-bet"
                 aria-pressed={amount === value}
                 aria-label={`Bet ${value} gold`}
-                onClick={() => setAmount(value)}
+                onClick={() => {
+                  unlockSound();
+                  setAmount(value);
+                }}
               >
                 <span className="fp-bet-label">
                   <span className="fp-coin" />
@@ -360,7 +474,7 @@ export function FruitParty() {
               <div className="fp-box-label">Balance</div>
               <div className="fp-box-value" data-testid="balance">
                 <span className="fp-coin" />
-                {gold(balance)}
+                {gold(shownBalance)}
               </div>
             </div>
             <div className="fp-box">
@@ -371,7 +485,7 @@ export function FruitParty() {
                 data-testid="today-winnings"
               >
                 <span className="fp-coin" />
-                {gold(todayWin)}
+                {gold(shownTodayWin)}
               </div>
             </div>
           </div>
@@ -397,6 +511,20 @@ export function FruitParty() {
           </div>
         </div>
       </div>
+
+      <WinnerSheet
+        open={popup}
+        onClose={() => setPopup(false)}
+        round={round}
+        seconds={seconds}
+        winner={winner}
+        outcome={outcome}
+        prize={lastWin}
+        winners={roundWinners}
+      />
+      <RankingSheet open={panel === "ranking"} onClose={() => setPanel(null)} day={day} />
+      <HistorySheet open={panel === "history"} onClose={() => setPanel(null)} results={results} />
+      <HelpSheet open={panel === "help"} onClose={() => setPanel(null)} />
     </main>
   );
 }
